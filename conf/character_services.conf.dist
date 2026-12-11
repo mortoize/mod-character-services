@@ -47,6 +47,9 @@ CharacterServices.FactionChange.Enable = 1
 #        Default:     1 - Enabled
 #                     0 - Disabled
 #
+#    Costs accept whole gold from 0 to 214748. Out-of-range values disable that service.
+#    Dynamic prices use exact copper: floor(gold * 10000 * level / 80).
+#
 #    CharacterServices.Cost.NameChange
 #        Description: The cost to change buy a name change in gold
 #        Default:     25
@@ -71,3 +74,12 @@ CharacterServices.Cost.AppearanceChange = 50
 CharacterServices.Cost.RaceChange = 100
 CharacterServices.Cost.FactionChange = 250
 
+# CharacterServices.UI.DetailedMenu
+# Show one explanatory line below each service name. No service artwork is added.
+# Default: 1
+CharacterServices.UI.DetailedMenu = 1
+
+# CharacterServices.UI.MoneyIcons
+# Use small native gold/silver/copper icons next to the exact price. 0 uses words.
+# Default: 1
+CharacterServices.UI.MoneyIcons = 1

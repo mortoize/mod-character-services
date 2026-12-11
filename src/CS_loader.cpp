@@ -12,4 +12,3 @@ void Addmod_character_servicesScripts()
 {
     AddCharacterServicesScripts();
 }
-

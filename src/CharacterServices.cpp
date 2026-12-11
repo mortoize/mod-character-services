@@ -2,133 +2,248 @@
  * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
  */
 
-#include "ScriptMgr.h"
-#include "Player.h"
+#include "CharacterServicePolicy.h"
+
 #include "Config.h"
-#include "Chat.h"
+#include "Creature.h"
+#include "DatabaseEnv.h"
+#include "Log.h"
+#include "Player.h"
+#include "ScriptMgr.h"
 #include "ScriptedGossip.h"
+
+#include <chrono>
+#include <mutex>
+#include <unordered_map>
+
+namespace
+{
+using namespace CharacterService;
+constexpr uint32 ReviewBase = 100;
+constexpr uint32 PurchaseAction = 200;
+constexpr uint32 BackAction = 201;
+std::mutex StateMutex;
+Settings Configuration;
+std::unordered_map<uint64, Quote> Offers;
+constexpr std::array<AtLoginFlags, 4> Flags = {AT_LOGIN_RENAME, AT_LOGIN_CUSTOMIZE, AT_LOGIN_CHANGE_RACE, AT_LOGIN_CHANGE_FACTION};
+
+uint64 Now()
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+Settings GetSettings()
+{
+    std::lock_guard<std::mutex> guard(StateMutex);
+    return Configuration;
+}
+
+std::optional<Service> Pending(Player const* player)
+{
+    for (std::size_t i = 0; i < Flags.size(); ++i)
+        if (player->HasAtLoginFlag(Flags[i]))
+            return static_cast<Service>(i);
+
+    return std::nullopt;
+}
+
+void Show(Player* player, Creature* creature, uint32 text)
+{
+    SendGossipMenuFor(player, text, creature->GetGUID());
+}
+
+void Main(Player* player, Creature* creature)
+{
+    ClearGossipMenuFor(player);
+    {
+        std::lock_guard<std::mutex> guard(StateMutex);
+        Offers.erase(player->GetGUID().GetRawValue());
+    }
+    if (auto pending = Pending(player))
+    {
+        Show(player, creature, TextBase + 5 + uint32(*pending));
+        return;
+    }
+
+    auto settings = GetSettings();
+    if (!settings.Enabled)
+    {
+        Show(player, creature, TextBase + 9);
+        return;
+    }
+
+    for (uint32 i = 0; i < Flags.size(); ++i)
+    {
+        auto service = Service(i);
+        auto offer = Offer(settings, service, player->GetLevel(), creature->GetGUID().GetRawValue(), Now());
+        if (!offer)
+            continue;
+
+        std::string label = std::string(Name(service)) + " - " + Money(offer->Copper, settings.MoneyIcons);
+        if (settings.DetailedMenu)
+            label += std::string("\n|cff65472c") + Summary(service) + "|r";
+
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, label, GOSSIP_SENDER_MAIN, ReviewBase + i);
+    }
+    Show(player, creature, TextBase);
+}
+
+void Review(Player* player, Creature* creature, Service service)
+{
+    ClearGossipMenuFor(player);
+    if (Pending(player))
+    {
+        Main(player, creature);
+        return;
+    }
+
+    auto settings = GetSettings();
+    auto quote = Offer(settings, service, player->GetLevel(), creature->GetGUID().GetRawValue(), Now());
+    if (!quote)
+    {
+        Main(player, creature);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(StateMutex);
+        Offers.insert_or_assign(player->GetGUID().GetRawValue(), *quote);
+    }
+    bool affordable = player->HasEnoughMoney(quote->Copper);
+    if (affordable)
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Confirm purchase - " + Money(quote->Copper, settings.MoneyIcons),
+            GOSSIP_SENDER_MAIN, PurchaseAction);
+
+    AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Back", GOSSIP_SENDER_MAIN, BackAction);
+    Show(player, creature, affordable ? TextBase + 1 + uint32(service) : TextBase + 10);
+}
+
+bool Persist(Player* player, uint32 money, Service service)
+{
+    auto transaction = CharacterDatabase.BeginTransaction();
+    auto* gold = CharacterDatabase.GetPreparedStatement(CHAR_UDP_CHAR_MONEY);
+    gold->SetData(0, money);
+    gold->SetData(1, player->GetGUID().GetRawValue());
+    transaction->Append(gold);
+    auto* flag = CharacterDatabase.GetPreparedStatement(CHAR_UPD_ADD_AT_LOGIN_FLAG);
+    flag->SetData(0, uint16(Flags[uint32(service)]));
+    flag->SetData(1, player->GetGUID().GetCounter());
+    transaction->Append(flag);
+
+    // This infrequent purchase waits for one commit boundary before changing the player's memory.
+    auto callback = CharacterDatabase.AsyncCommitTransaction(transaction);
+    return callback.m_future.get();
+}
+}
 
 class CharacterServices : public CreatureScript
 {
-  private:
-    static constexpr uint32 ACTION_NAME_CHANGE = GOSSIP_ACTION_INFO_DEF + 1;
-    static constexpr uint32 ACTION_APPEARANCE_CHANGE = GOSSIP_ACTION_INFO_DEF + 2;
-    static constexpr uint32 ACTION_RACE_CHANGE = GOSSIP_ACTION_INFO_DEF + 3;
-    static constexpr uint32 ACTION_FACTION_CHANGE = GOSSIP_ACTION_INFO_DEF + 4;
-
-  public:
+public:
     CharacterServices() : CreatureScript("character_services") { }
 
     bool OnGossipHello(Player* player, Creature* creature) override
     {
-      if (!sConfigMgr->GetOption<bool>("CharacterServices.Enable", false))
-       return false;
-
-      if (player->HasAtLoginFlag(AT_LOGIN_RENAME) || player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) || player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) ||player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION))
-      {
-        ChatHandler(player->GetSession()).PSendSysMessage("You already have a pending service. Please log out to use it.");
-        CloseGossipMenuFor(player);
-        return false;
-      }
-
-      if (sConfigMgr->GetOption<bool>("CharacterServices.NameChange.Enable", false))
-        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "|TInterface/Icons/inv_misc_note_02:50:50|tChange My Name", GOSSIP_SENDER_MAIN, ACTION_NAME_CHANGE, "Confirm Name Change.", GetServiceCost(player, ACTION_NAME_CHANGE), false);
-      if (sConfigMgr->GetOption<bool>("CharacterServices.AppearanceChange.Enable", false))
-        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "|TInterface/Icons/ability_rogue_disguise:50:50|tChange My Appearance", GOSSIP_SENDER_MAIN, ACTION_APPEARANCE_CHANGE, "Confirm Appearance Change.", GetServiceCost(player, ACTION_APPEARANCE_CHANGE), false);
-      if (sConfigMgr->GetOption<bool>("CharacterServices.RaceChange.Enable", false))
-        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "|TInterface/Icons/inv_misc_grouplooking:50:50|tChange My Race", GOSSIP_SENDER_MAIN, ACTION_RACE_CHANGE, "Confirm Race Change.", GetServiceCost(player, ACTION_RACE_CHANGE), false);
-      if (sConfigMgr->GetOption<bool>("CharacterServices.FactionChange.Enable", false))
-        AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "|TInterface/Icons/inv_bannerpvp_03:50:50|tChange My Faction", GOSSIP_SENDER_MAIN, ACTION_FACTION_CHANGE, "Confirm Faction Change.", GetServiceCost(player, ACTION_FACTION_CHANGE), false);
-
-      SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, creature->GetGUID());
-
-      return true;
+        Main(player, creature);
+        return true;
     }
 
-    bool OnGossipSelect(Player* player, Creature* /*creature*/, uint32 /*sender*/, uint32 action) override
+    bool OnGossipSelect(Player* player, Creature* creature, uint32 sender, uint32 action) override
     {
-      ClearGossipMenuFor(player);
+        if (sender != GOSSIP_SENDER_MAIN)
+            return true;
 
-      switch (action) {
-      case ACTION_NAME_CHANGE:
-      case ACTION_APPEARANCE_CHANGE:
-      case ACTION_RACE_CHANGE:
-      case ACTION_FACTION_CHANGE:
-        break;
-      default:
-        ChatHandler(player->GetSession()).PSendSysMessage("Invalid action chosen!");
-        return false;
-      }
-
-      if (!player->HasEnoughMoney(GetServiceCost(player, action)))
+        if (action == BackAction)
+            Main(player, creature);
+        else if (action >= ReviewBase && action < ReviewBase + Flags.size())
+            Review(player, creature, Service(action - ReviewBase));
+        else if (action == PurchaseAction)
         {
-          ChatHandler(player->GetSession()).PSendSysMessage("You do not have enough money for this service.");
-          CloseGossipMenuFor(player);
-          return false;
+            ClearGossipMenuFor(player);
+            std::optional<Quote> quote;
+            {
+                std::lock_guard<std::mutex> guard(StateMutex);
+                auto it = Offers.find(player->GetGUID().GetRawValue());
+                if (it != Offers.end())
+                {
+                    quote = it->second;
+                    Offers.erase(it);
+                }
+            }
+            if (!quote || player->IsInCombat() || !player->IsAlive())
+            {
+                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Back", GOSSIP_SENDER_MAIN, BackAction);
+                Show(player, creature, TextBase + 11);
+                return true;
+            }
+
+            Customer customer{player->GetMoney(), player->GetLevel(), creature->GetGUID().GetRawValue(), bool(Pending(player))};
+            Result result = Purchase(GetSettings(), customer, *quote, Now(),
+                [player](uint32 money, Service service) { return Persist(player, money, service); });
+            if (result == Result::Success)
+            {
+                // Publish exactly the committed balance; a mutable money-delta hook must not reprice it.
+                player->SetMoney(customer.Money);
+                player->SetAtLoginFlag(Flags[uint32(quote->Kind)]);
+                Show(player, creature, TextBase + 5 + uint32(quote->Kind));
+            }
+            else if (result == Result::Changed || result == Result::Expired)
+                Review(player, creature, quote->Kind);
+            else if (result == Result::Pending || result == Result::Disabled)
+                Main(player, creature);
+            else
+            {
+                AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Back", GOSSIP_SENDER_MAIN, BackAction);
+                Show(player, creature, result == Result::Funds ? TextBase + 10 : TextBase + 11);
+            }
         }
-
-      player->ModifyMoney(-GetServiceCost(player, action));
-
-      switch (action)
-      {
-          case ACTION_NAME_CHANGE:
-            player->SetAtLoginFlag(AT_LOGIN_RENAME);
-            ChatHandler(player->GetSession()).PSendSysMessage("{} flagged for name change at the character screen. Please log out.", player->GetPlayerName());
-            break;
-          case ACTION_APPEARANCE_CHANGE:
-            player->SetAtLoginFlag(AT_LOGIN_CUSTOMIZE);
-            ChatHandler(player->GetSession()).PSendSysMessage("{} flagged for appearance change at the character screen. Please log out.", player->GetPlayerName());
-            break;
-          case ACTION_RACE_CHANGE:
-            player->SetAtLoginFlag(AT_LOGIN_CHANGE_RACE);
-            ChatHandler(player->GetSession()).PSendSysMessage("{} flagged for race change at the character screen. Please log out.", player->GetPlayerName());
-            break;
-          case ACTION_FACTION_CHANGE:
-            player->SetAtLoginFlag(AT_LOGIN_CHANGE_FACTION);
-            ChatHandler(player->GetSession()).PSendSysMessage("{} flagged for faction change at the character screen. Please log out.", player->GetPlayerName());
-            break;
-          default:
-            __builtin_unreachable();
-      }
-      CloseGossipMenuFor(player);
-
-      return true;
+        return true;
     }
+};
 
-    uint32 GetServiceCost(Player* player, uint32 service)
+class CharacterServicesConfig : public WorldScript
+{
+public:
+    CharacterServicesConfig() : WorldScript("CharacterServicesConfig", {WORLDHOOK_ON_AFTER_CONFIG_LOAD}) { }
+
+    void OnAfterConfigLoad(bool /*reload*/) override
     {
-       bool dynamicCostEnabled = sConfigMgr->GetOption<bool>("CharacterServices.DynamicCost.Enable", false);
-       double playerLevel = player->GetLevel();
-       double dynamicRatio = (playerLevel / 80);
-       switch (service)
-       {
-         case ACTION_NAME_CHANGE:
-           {
-             uint32 cost = sConfigMgr->GetOption<uint32>("CharacterServices.Cost.NameChange", 25) * 10000;
-             return dynamicCostEnabled ? dynamicRatio * cost : cost;
-           }
-         case ACTION_APPEARANCE_CHANGE:
-           {
-             uint32 cost = sConfigMgr->GetOption<uint32>("CharacterServices.Cost.AppearanceChange", 50) * 10000;
-             return dynamicCostEnabled ? dynamicRatio * cost : cost;
-           }
-         case ACTION_RACE_CHANGE:
-           {
-             uint32 cost = sConfigMgr->GetOption<uint32>("CharacterServices.Cost.RaceChange", 100) * 10000;
-             return dynamicCostEnabled ? dynamicRatio * cost : cost;
-           }
-         case ACTION_FACTION_CHANGE:
-           {
-             uint32 cost = sConfigMgr->GetOption<uint32>("CharacterServices.Cost.FactionChange", 250) * 10000;
-             return dynamicCostEnabled ? dynamicRatio * cost : cost;
-           }
-         default:
-           __builtin_unreachable();
-       }
+        Settings settings;
+        settings.Enabled = sConfigMgr->GetOption<bool>("CharacterServices.Enable", true);
+        settings.Dynamic = sConfigMgr->GetOption<bool>("CharacterServices.DynamicCost.Enable", true);
+        settings.DetailedMenu = sConfigMgr->GetOption<bool>("CharacterServices.UI.DetailedMenu", true);
+        settings.MoneyIcons = sConfigMgr->GetOption<bool>("CharacterServices.UI.MoneyIcons", true);
+        std::array<char const*, 4> keys = {"NameChange", "AppearanceChange", "RaceChange", "FactionChange"};
+        for (std::size_t i = 0; i < keys.size(); ++i)
+        {
+            settings.Services[i] = sConfigMgr->GetOption<bool>(std::string("CharacterServices.") + keys[i] + ".Enable", true);
+            settings.Gold[i] = sConfigMgr->GetOption<uint32>(std::string("CharacterServices.Cost.") + keys[i], settings.Gold[i]);
+            if (!Price(settings, Service(i), 80))
+            {
+                settings.Services[i] = false;
+                LOG_ERROR("module", "CharacterServices: invalid {} cost; service disabled", keys[i]);
+            }
+        }
+        std::lock_guard<std::mutex> guard(StateMutex);
+        settings.Revision = Configuration.Revision + 1;
+        Configuration = settings;
+    }
+};
+
+class CharacterServicesCleanup : public PlayerScript
+{
+public:
+    CharacterServicesCleanup() : PlayerScript("CharacterServicesCleanup", {PLAYERHOOK_ON_LOGOUT}) { }
+
+    void OnPlayerLogout(Player* player) override
+    {
+        std::lock_guard<std::mutex> guard(StateMutex);
+        Offers.erase(player->GetGUID().GetRawValue());
     }
 };
 
 void AddCharacterServicesScripts()
 {
     new CharacterServices();
-};
+    new CharacterServicesConfig();
+    new CharacterServicesCleanup();
+}
