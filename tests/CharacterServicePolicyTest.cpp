@@ -42,10 +42,13 @@ TEST(CharacterServicePolicyTest, CurrencyPreservesAllUnitsAndOnlyDecoratesMoney)
     EXPECT_EQ(Money(10000, true), "1 |TInterface\\MoneyFrame\\UI-GoldIcon:12:12:2:0|t");
     EXPECT_EQ(Money(101, true),
         "1 |TInterface\\MoneyFrame\\UI-SilverIcon:12:12:2:0|t 1 |TInterface\\MoneyFrame\\UI-CopperIcon:12:12:2:0|t");
+    std::array<char const*, 4> names = {"Name change", "Appearance change", "Race change", "Faction change"};
+    std::array<char const*, 4> summaries = {"Choose a new character name.", "Choose a new look.",
+        "Choose an eligible race in your faction.", "Move to the other faction."};
     for (uint8_t i = 0; i < 4; ++i)
     {
-        EXPECT_EQ(std::string(Name(Service(i))).find("|T"), std::string::npos);
-        EXPECT_FALSE(std::string(Summary(Service(i))).empty());
+        EXPECT_EQ(std::string(Name(Service(i))), names[i]);
+        EXPECT_EQ(std::string(Summary(Service(i))), summaries[i]);
     }
 }
 

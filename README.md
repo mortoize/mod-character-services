@@ -10,7 +10,7 @@ icons are optional.
 
 1. Choose a service and review its explanation and price.
 2. Confirm payment, or return without spending gold. When funds are insufficient,
-   the payment action is absent.
+   the payment action is absent, while the price remains visible in the body.
 3. After successful purchase, log out to character selection to apply the change.
    The NPC explains the pending service and does not sell another one meanwhile.
 
@@ -19,6 +19,9 @@ class/race restrictions and the core's conversions still apply. A purchased pend
 change is not an immediate in-world transformation.
 
 ## Installation and updates
+
+The priced review body uses the companion core `PlayerMenu::SendGossipMenuText` API
+(see the PlayerBots core fork integration notes).
 
 Place the module under `modules/mod-character-services`, rerun the normal CMake
 configuration and build. The module registers its source, config and unit tests

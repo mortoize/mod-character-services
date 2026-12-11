@@ -7,7 +7,10 @@
 #include "Config.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "GossipDef.h"
 #include "Log.h"
+#include "NPCHandler.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "ScriptedGossip.h"
@@ -47,9 +50,16 @@ std::optional<Service> Pending(Player const* player)
     return std::nullopt;
 }
 
-void Show(Player* player, Creature* creature, uint32 text)
+void Show(Player* player, Creature* creature, uint32 text, std::string const& suffix = {})
 {
-    SendGossipMenuFor(player, text, creature->GetGUID());
+    if (suffix.empty())
+        SendGossipMenuFor(player, text, creature->GetGUID());
+    else
+    {
+        GossipText const* body = sObjectMgr->GetGossipText(text);
+        std::string explanation = body ? body->Options[0].Text_0 : "Review your character service before confirming.";
+        player->PlayerTalkClass->SendGossipMenuText(creature->GetGUID(), explanation + suffix);
+    }
 }
 
 void Main(Player* player, Creature* creature)
@@ -85,7 +95,7 @@ void Main(Player* player, Creature* creature)
 
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, label, GOSSIP_SENDER_MAIN, ReviewBase + i);
     }
-    Show(player, creature, TextBase);
+    Show(player, creature, player->PlayerTalkClass->GetGossipMenu().Empty() ? TextBase + 9 : TextBase);
 }
 
 void Review(Player* player, Creature* creature, Service service)
@@ -110,12 +120,21 @@ void Review(Player* player, Creature* creature, Service service)
         Offers.insert_or_assign(player->GetGUID().GetRawValue(), *quote);
     }
     bool affordable = player->HasEnoughMoney(quote->Copper);
-    if (affordable)
+    bool const available = affordable && player->IsAlive() && !player->IsInCombat();
+    if (available)
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Confirm purchase - " + Money(quote->Copper, settings.MoneyIcons),
             GOSSIP_SENDER_MAIN, PurchaseAction);
 
     AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Back", GOSSIP_SENDER_MAIN, BackAction);
-    Show(player, creature, affordable ? TextBase + 1 + uint32(service) : TextBase + 10);
+    std::string status;
+    if (!player->IsAlive())
+        status = "\nYou must be alive to purchase a change.";
+    else if (player->IsInCombat())
+        status = "\nLeave combat before confirming a purchase.";
+    else if (!affordable)
+        status = "\nYou do not have enough gold for this service.";
+    Show(player, creature, TextBase + 1 + uint32(service),
+        "\n\nPrice: " + Money(quote->Copper, settings.MoneyIcons) + status);
 }
 
 bool Persist(Player* player, uint32 money, Service service)
