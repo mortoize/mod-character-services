@@ -1,15 +1,147 @@
-name: core-build
+name: Playerbots companion build
+
 on:
   push:
-    branches:
-      - 'master'
-  pull_request:
-    branches:
-      - 'master'
+    branches: [master, main, feature/service-menu]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: character-services-playerbots-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    uses: azerothcore/reusable-workflows/.github/workflows/core_build_modules.yml@main
-    with:
-      module_repo: ${{ github.event.repository.name }}
+    name: Pinned Playerbots core and Character Services tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+
+    steps:
+      - name: Checkout the exact Character Services candidate
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Validate immutable companion pins
+        id: dependencies
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          lock = json.loads(Path('candidate/ci/sources.lock.json').read_text())
+          expected = {
+              'core': 'mortoize/azerothcore-wotlk',
+              'playerbots': 'mortoize/mod-playerbots',
+          }
+          if set(lock) != set(expected):
+              raise SystemExit('Companion lock must contain exactly the tested core and Playerbots module.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for name, repository in expected.items():
+                  entry = lock[name]
+                  if (entry.get('repository') != repository
+                          or not re.fullmatch(r'[0-9a-f]{40}', entry.get('commit', ''))):
+                      raise SystemExit(f'Invalid immutable companion pin: {name}')
+                  print(f'{name}_ref={entry["commit"]}', file=output)
+          PY
+
+      - name: Checkout the companion Playerbots core
+        uses: actions/checkout@v4
+        with:
+          repository: mortoize/azerothcore-wotlk
+          ref: ${{ steps.dependencies.outputs.core_ref }}
+          path: core
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Checkout Playerbots
+        uses: actions/checkout@v4
+        with:
+          repository: mortoize/mod-playerbots
+          ref: ${{ steps.dependencies.outputs.playerbots_ref }}
+          path: core/modules/mod-playerbots
+          persist-credentials: false
+
+      - name: Add the Character Services candidate
+        run: cp -a candidate core/modules/mod-character-services
+
+      - name: Cache compiler results
+        uses: actions/cache@v4
+        with:
+          path: ccache
+          key: cs-clang26-${{ steps.dependencies.outputs.core_ref }}-${{ github.sha }}
+          restore-keys: |
+            cs-clang26-${{ steps.dependencies.outputs.core_ref }}-
+            cs-clang26-
+
+      - name: Install ephemeral runner build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ccache clang cmake git ninja-build python3 \
+            default-libmysqlclient-dev libboost-all-dev libbz2-dev liblzma-dev \
+            libncurses-dev libreadline-dev libssl-dev libstdc++-16-dev \
+            libicu-dev libclang-rt-21-dev zlib1g-dev
+
+      - name: Configure static modules and GoogleTest targets
+        run: |
+          cmake -S core -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DBoost_USE_STATIC_LIBS=ON -DAPPS_BUILD=all -DTOOLS_BUILD=all \
+            -DSCRIPTS=static -DMODULES=static -DBUILD_TESTING=ON \
+            2>&1 | tee configure.log
+
+      - name: Compile the server and registered module tests
+        run: |
+          jobs="$(nproc)"
+          test "$jobs" -gt 0
+          cmake --build build --parallel "$jobs" 2>&1 | tee build.log
+
+      - name: Run integrated GoogleTests
+        env:
+          GTEST_OUTPUT: xml:${{ github.workspace }}/unit-tests.xml
+        run: ctest --test-dir build --output-on-failure --output-junit "${GITHUB_WORKSPACE}/ctest.xml"
+
+      - name: Confirm all eight Character Services tests actually ran
+        run: |
+          python3 - <<'PY'
+          import re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          source = Path('candidate/tests/CharacterServicePolicyTest.cpp').read_text()
+          expected = set(re.findall(r'TEST\(CharacterServicePolicyTest,\s*(\w+)\)', source))
+          actual = [case for case in ET.parse('unit-tests.xml').iter('testcase')
+                    if case.attrib.get('classname') == 'CharacterServicePolicyTest']
+          names = {case.attrib['name'] for case in actual}
+          if len(expected) != 8 or len(actual) != 8 or names != expected:
+              raise SystemExit('Expected exactly eight Character Services policy tests in the integrated target.')
+          for case in actual:
+              if (case.attrib.get('status') != 'run' or case.attrib.get('result') != 'completed'
+                      or any(case.find(tag) is not None for tag in ('skipped', 'failure', 'error'))):
+                  raise SystemExit(f'Character Services test did not pass: {case.attrib["name"]}')
+          print('All eight Character Services policy tests executed successfully in the integrated target.')
+          PY
+
+      - name: Upload source pins and build/test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: character-services-playerbots-test-evidence
+          path: |
+            candidate/ci/sources.lock.json
+            configure.log
+            build.log
+            ctest.xml
+            unit-tests.xml
+            build/Testing/Temporary/LastTest.log
+          retention-days: 14

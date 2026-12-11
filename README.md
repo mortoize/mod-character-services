@@ -60,3 +60,7 @@ disabled services, expired/changed quotes, insufficient funds, replay, persisten
 failure, all four service choices and free purchases. The adapter is compiled as part
 of the complete PlayerBots worldserver build. Client-side presentation and actual
 character-selection conversions should also be checked with a 3.3.5a client.
+
+The fork's standalone [CI workflow](docs/CI.md) uses exact companion Playerbots
+core/module pins and checks that all eight policy tests actually execute. Build
+logs, source pins and test reports are retained as workflow artifacts.
