@@ -126,6 +126,14 @@ TEST(CharacterServicePolicyTest, ReloadLevelAndPriceChangesRequireANewConfirmati
     s.Services[0] = false;
     EXPECT_EQ(Purchase(s, c, q, 101, persist), Result::Disabled);
     EXPECT_EQ(c.Money, 1000000u);
+
+    s.Services[0] = true;
+    --s.Gold[0];
+    s.Enabled = false;
+    EXPECT_EQ(Purchase(s, c, q, 101, persist), Result::Disabled);
+    EXPECT_EQ(c.Money, 1000000u);
+    EXPECT_FALSE(c.Pending);
+    EXPECT_FALSE(q.Consumed);
 }
 
 TEST(CharacterServicePolicyTest, EveryServiceCommitsItsOwnChoiceAndFreeServiceStillCommits)
