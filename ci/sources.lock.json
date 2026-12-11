@@ -1,10 +1,10 @@
 {
   "core": {
     "repository": "mortoize/azerothcore-wotlk",
-    "commit": "11ddc8348f7d24d9979e16b1052f121b65aeb2da"
+    "commit": "986256d142a1a8f6a3fd99b6693a58471ba541f1"
   },
   "playerbots": {
     "repository": "mortoize/mod-playerbots",
-    "commit": "e3d8128f253dcd9439685d669d76cd4c0ea454d8"
+    "commit": "2aef2d948a0d82fc90dd066b71a5ca5a7556d22b"
   }
 }
