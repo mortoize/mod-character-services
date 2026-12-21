@@ -1,0 +1,12 @@
+{
+  "repository": "mortoize/mod-character-services",
+  "title": "Character Services",
+  "version": "2026.12.21-Mortoize-RC2",
+  "base_branch": "main",
+  "upstream_repository": "Zerkenn/mod-character-services",
+  "upstream_pull_requests": "forbidden",
+  "integration": "history-preserving own-base merge",
+  "release_channel": "rc",
+  "integrated_validation": "mortoize/wotlk-deployment",
+  "native_client_acceptance": false
+}

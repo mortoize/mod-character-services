@@ -1,69 +1,55 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/branding/logo-dark.png">
+  <img src="docs/branding/logo-light.png" alt="Mortoize Character Services" width="720">
+</picture>
+
 # Character Services
 
-Purchase a name, appearance, race or faction change from NPC **390011**.
-The English conversation explains each service, displays its exact price and asks
-for confirmation. Descriptions and status messages are body text; only available
-operations appear as actions. Service artwork is removed. Small native currency
-icons are optional.
+**Confirmed character services with exact prices and durable payment.**
 
-## Player flow
+[![WotLK](https://img.shields.io/badge/WotLK-3.3.5a-d7b56d)](docs/README.md)
+[![Release](https://img.shields.io/github/v/release/mortoize/mod-character-services?include_prereleases&label=release)](https://github.com/mortoize/mod-character-services/releases)
+[![Issues](https://img.shields.io/github/issues/mortoize/mod-character-services)](https://github.com/mortoize/mod-character-services/issues)
+[![Support](https://img.shields.io/badge/Buy_Me_a_Coffee-support-76b8e7)](https://buymeacoffee.com/mortoize)
 
-1. Choose a service and review its explanation and price.
-2. Confirm payment, or return without spending gold. When funds are insufficient,
-   the payment action is absent, while the price remains visible in the body.
-3. After successful purchase, log out to character selection to apply the change.
-   The NPC explains the pending service and does not sell another one meanwhile.
+[Documentation](docs/README.md) · [Releases](https://github.com/mortoize/mod-character-services/releases) · [Changelog](CHANGELOG.md) · [Support](SUPPORT.md)
 
-Race and faction conversions use the core's existing character-selection workflow;
-class/race restrictions and the core's conversions still apply. A purchased pending
-change is not an immediate in-world transformation.
+</div>
 
-## Installation and updates
+## Features
 
-The priced review body uses the companion core `PlayerMenu::SendGossipMenuText` API
-(see the PlayerBots core fork integration notes).
+- Name, appearance, race and faction service menus with explicit confirmation.
+- Exact prices, one-use quotes and atomic gold/pending-service persistence.
 
-Place the module under `modules/mod-character-services`, rerun the normal CMake
-configuration and build. The module registers its source, config and unit tests
-through `CMakeLists.txt`; a clean build is unnecessary. The normal world database
-updater imports the new dated `npc_text` migration as well as the existing base SQL.
-It does not replace existing NPC spawns or template configuration.
+## Quick start
 
-Copy `character_services.conf.dist` to `character_services.conf` in the server's
-configuration directory. Spawn the NPC with `.npc add 390011` if needed.
+Use the paired source set from **mortoize/wotlk-deployment**. Review the current guide and configuration before enabling the component.
 
-## Configuration
+[USAGE.md](docs/USAGE.md) · [ACCEPTANCE.md](docs/ACCEPTANCE.md)
 
-Existing enable switches, gold prices and level scaling remain supported. Default
-prices at level 80 are 25 / 50 / 100 / 250 gold. With dynamic pricing, exact copper
-is `floor(baseGold * 10000 * level / 80)` for levels 1–80. This also fixes floating
-point rounding at levels such as 41. A zero price is free; prices above 214748 gold
-are rejected and the affected service is disabled with an error log.
+The supported complete build targets Linux/amd64 and original WoW 3.3.5a. Module availability in the binary
+and runtime enablement are separate; review each component's configuration and migration guide.
 
-- `CharacterServices.UI.DetailedMenu = 1`: adds a short explanation to each service action.
-- `CharacterServices.UI.MoneyIcons = 1`: decorates only the price with small currency icons; 0 uses words.
+## Maintenance and validation
 
-## Payment consistency
+Independently maintained by **Mortoize**. [Maintenance policy](MAINTENANCE.md) defines own-base integration,
+upstream tracking and the complete Deployment verification gate. Upstream PRs are forbidden.
+Release status and acceptance limits are recorded with each version. The release badge reports GitHub metadata,
+not an unexecuted CI or game-client test. [Contributing](CONTRIBUTING.md) explains the checks.
 
-A quote belongs to one player, NPC, level and configuration revision, expires after
-60 seconds and can be consumed once. A reload or level/price change requires fresh
-confirmation. The pending login flag and new money balance are committed in one
-prepared-statement transaction before player memory changes. A failed commit leaves
-both unchanged. Player memory receives the exact committed balance through `SetMoney`,
-so a second mutable money-delta hook cannot change the confirmed price. This rare purchase path waits for the database result on the caller
-thread; it never retains a `Player*` across an asynchronous callback.
+<details>
+<summary>For developers</summary>
 
-## Validation
+Native sources and existing tests remain in their component directories. Shared policy/artwork checks run with
+`python3 scripts/check_repository.py`. Full companion compilation and Docker validation run through WotLK Deployment.
+See [documentation](docs/README.md), [changelog](CHANGELOG.md) and [visual identity](docs/branding/README.md).
 
-`CharacterServicePolicyTest` covers exact and overflowing prices, all currency units,
-disabled services, expired/changed quotes, insufficient funds, replay, persistence
-failure, all four service choices and free purchases. The adapter is compiled as part
-of the complete PlayerBots worldserver build. Client-side presentation and actual
-character-selection conversions should also be checked with a 3.3.5a client.
+</details>
 
-The fork's standalone [CI workflow](docs/CI.md) uses exact companion Playerbots
-core/module pins and checks that all eight policy tests actually execute. Build
-logs, source pins and test reports are retained as workflow artifacts.
+## Credits and support
 
-The [runtime acceptance report](docs/ACCEPTANCE.md) records real gossip, payment,
-logout and simultaneous-player quote checks, separately from client acceptance.
+Derived from [Zerkenn/mod-character-services](https://github.com/Zerkenn/mod-character-services); its authors and earlier project lineage retain their credits. See [credits](CREDITS.md) and the original licence files in this repository.
+Report reproducible problems through [own Issues](https://github.com/mortoize/mod-character-services/issues); follow [security reporting](SECURITY.md) for sensitive data.
+[Buy Me a Coffee](https://buymeacoffee.com/mortoize) supports development; donations are optional.
